@@ -66,6 +66,27 @@ class TestAIProxyGuardInit:
         AIProxyGuard("http://localhost:8080", api_key="secret")
         AIProxyGuard("http://127.0.0.1:8080", api_key="secret")
 
+    @pytest.mark.parametrize(
+        "url",
+        [
+            # "localhost" only in the query string / a look-alike host /
+            # userinfo must not satisfy the loopback allowance.
+            "http://api.internal/?region=localhost-west",
+            "http://localhost.cdn.example.com/",
+            "http://localhost@evil.example.com/",
+            "http://127.0.0.1.evil.example.com/",
+        ],
+    )
+    def test_http_with_api_key_rejected_for_localhost_lookalikes(self, url):
+        """Substring matches elsewhere in the URL are not loopback."""
+        with pytest.raises(ValidationError):
+            AIProxyGuard(url, api_key="secret")
+
+    def test_http_with_api_key_allowed_for_loopback_range(self):
+        """The whole loopback range is allowed, not just 127.0.0.1."""
+        AIProxyGuard("http://127.0.0.2:8080", api_key="secret")
+        AIProxyGuard("http://[::1]:8080", api_key="secret")
+
     def test_http_with_api_key_allowed_with_insecure_flag(self):
         """Test that HTTP with API key is allowed with allow_insecure=True."""
         client = AIProxyGuard(
@@ -692,6 +713,30 @@ class TestCloudMode:
         """Test proxy mode for docker URLs."""
         client = AIProxyGuard("https://docker.aiproxyguard.com")
         assert client.api_mode.value == "proxy"
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://evil.example.com/?x=aiproxyguard.com",
+            "https://aiproxyguard.com.evil.example.com/",
+            "https://notaiproxyguard.com/",
+        ],
+    )
+    def test_cloud_mode_not_detected_for_lookalike_hosts(self, url):
+        """Substring matches elsewhere in the URL are not cloud hosts."""
+        client = AIProxyGuard(url, api_key="test")
+        assert client.api_mode.value == "proxy"
+
+    def test_auto_detect_cloud_mode_for_subdomain(self):
+        client = AIProxyGuard("https://api.aiproxyguard.com", api_key="test")
+        assert client.api_mode.value == "cloud"
+
+    def test_docker_path_segment_stays_cloud(self):
+        """Only the docker host is proxy; a docker path is still cloud."""
+        client = AIProxyGuard(
+            "https://aiproxyguard.com/dockerized-test", api_key="test"
+        )
+        assert client.api_mode.value == "cloud"
 
     def test_explicit_cloud_mode(self):
         """Test explicit cloud mode setting."""
