@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import random
 import time
 from collections.abc import Awaitable
 from enum import Enum
 from typing import Any, Callable, TypeVar
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -96,10 +98,24 @@ class AIProxyGuard:
         self._async_client: httpx.AsyncClient | None = None
         self._pending_async_close: httpx.AsyncClient | None = None
 
+        # Parse once and compare the hostname, never substrings of the
+        # whole URL: "localhost" or "aiproxyguard.com" appearing in a
+        # query string, path, userinfo, or a look-alike host must not
+        # satisfy either check below.
+        parsed_url = urlsplit(self.base_url)
+        hostname = (parsed_url.hostname or "").rstrip(".")
+
         # Security: Reject plain HTTP with API keys unless explicitly allowed
-        if api_key and self.base_url.startswith("http://") and not allow_insecure:
-            # Allow localhost for development
-            if not any(h in self.base_url for h in ("localhost", "127.0.0.1", "[::1]")):
+        if api_key and parsed_url.scheme == "http" and not allow_insecure:
+            # Allow loopback hosts for development. ipaddress covers the
+            # whole 127.0.0.0/8 range and ::1, not just 127.0.0.1.
+            is_loopback = hostname == "localhost"
+            if not is_loopback:
+                try:
+                    is_loopback = ipaddress.ip_address(hostname).is_loopback
+                except ValueError:
+                    is_loopback = False
+            if not is_loopback:
                 raise ValidationError(
                     "API key provided with non-HTTPS URL. "
                     "Use HTTPS or set allow_insecure=True for testing."
@@ -107,8 +123,16 @@ class AIProxyGuard:
 
         # Auto-detect API mode from URL if not specified
         if api_mode is None:
-            # Cloud mode if URL contains aiproxyguard.com but not docker.
-            if "aiproxyguard.com" in self.base_url and "docker" not in self.base_url:
+            # Cloud mode for aiproxyguard.com and its subdomains, except
+            # the docker proxy host. A "docker" path segment does not
+            # change the mode.
+            is_cloud_host = hostname == "aiproxyguard.com" or hostname.endswith(
+                ".aiproxyguard.com"
+            )
+            is_docker_host = hostname == "docker.aiproxyguard.com" or (
+                hostname.endswith(".docker.aiproxyguard.com")
+            )
+            if is_cloud_host and not is_docker_host:
                 self._api_mode = ApiMode.CLOUD
             else:
                 self._api_mode = ApiMode.PROXY
